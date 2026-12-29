@@ -1,0 +1,66 @@
+// Alloy internal logging
+logging {
+  level  = "info"
+  format = "logfmt"
+}
+
+// Discover Docker containers
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "10s"
+}
+
+// Filter containers and assign log labels
+discovery.relabel "application_logs" {
+
+  targets = discovery.docker.containers.targets
+
+  // Collect logs only from enabled containers
+  rule {
+    source_labels = ["__meta_docker_container_label_rootlens_monitor"]
+    regex         = "true"
+    action        = "keep"
+  }
+
+  // Extract application name
+  rule {
+    source_labels = ["__meta_docker_container_label_rootlens_application"]
+    target_label  = "application"
+  }
+
+  // Extract environment
+  rule {
+    source_labels = ["__meta_docker_container_label_rootlens_environment"]
+    target_label  = "environment"
+  }
+
+  // Extract container name
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+    replacement   = "$1"
+  }
+}
+
+// Collect Docker container logs
+loki.source.docker "application_logs" {
+
+  host = "unix:///var/run/docker.sock"
+
+  targets = discovery.relabel.application_logs.output
+
+  forward_to = [
+    loki.write.rootlens.receiver,
+  ]
+
+  refresh_interval = "10s"
+}
+
+// Forward collected logs to Loki
+loki.write "rootlens" {
+
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

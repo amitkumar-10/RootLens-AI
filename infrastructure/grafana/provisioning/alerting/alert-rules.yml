@@ -1,0 +1,145 @@
+apiVersion: 1
+
+groups:
+
+  - orgId: 1
+    name: RootLens Monitoring
+    folder: RootLens AI
+    interval: 1m
+
+    rules:
+
+      # Rule 1 - Application Down
+      - uid: rootlens-app-down
+        title: Application Down
+        condition: B
+
+        data:
+          - refId: A
+            datasourceUid: rootlens-prometheus
+
+            relativeTimeRange:
+              from: 300
+              to: 0
+
+            model:
+              expr: 'up{job="rootlens-demo"}'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+
+          - refId: B
+            datasourceUid: __expr__
+
+            relativeTimeRange:
+              from: 0
+              to: 0
+
+            model:
+              type: math
+              expression: "$A < 1"
+              refId: B
+
+        noDataState: OK
+        execErrState: Error
+        for: 1m
+
+        annotations:
+          summary: Application is unreachable
+          description: Prometheus cannot scrape the application
+
+        labels:
+          severity: critical
+          application: rootlens-demo
+          source: prometheus
+
+      # Rule 2 - High HTTP 500 Errors
+      - uid: rootlens-http-errors
+        title: High HTTP Server Errors
+        condition: B
+
+        data:
+          - refId: A
+            datasourceUid: rootlens-prometheus
+
+            relativeTimeRange:
+              from: 300
+              to: 0
+
+            model:
+              expr: 'sum(increase(http_server_requests_seconds_count{job="rootlens-demo",status=~"5.."}[5m]))'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+
+          - refId: B
+            datasourceUid: __expr__
+
+            relativeTimeRange:
+              from: 0
+              to: 0
+
+            model:
+              type: math
+              expression: "$A > 5"
+              refId: B
+
+        noDataState: OK
+        execErrState: Error
+        for: 1m
+
+        annotations:
+          summary: High HTTP server error count
+          description: More than five HTTP 5xx errors in five minutes
+
+        labels:
+          severity: critical
+          application: rootlens-demo
+          source: prometheus
+
+      # Rule 3 - High CPU Usage
+      - uid: rootlens-high-cpu
+        title: High CPU Usage
+        condition: B
+
+        data:
+          - refId: A
+            datasourceUid: rootlens-prometheus
+
+            relativeTimeRange:
+              from: 300
+              to: 0
+
+            model:
+              expr: 'process_cpu_usage{job="rootlens-demo"} * 100'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+
+          - refId: B
+            datasourceUid: __expr__
+
+            relativeTimeRange:
+              from: 0
+              to: 0
+
+            model:
+              type: math
+              expression: "$A > 85"
+              refId: B
+
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+
+        annotations:
+          summary: High application CPU usage
+          description: CPU usage exceeded 85 percent
+
+        labels:
+          severity: warning
+          application: rootlens-demo
+          source: prometheus
