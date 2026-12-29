@@ -5,6 +5,10 @@ import com.rootlens.backend.project.enums.ProjectEnvironment;
 import com.rootlens.backend.project.enums.ProjectStatus;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 import java.util.Optional;
@@ -47,4 +51,18 @@ public interface ProjectRepository
 
     // Count projects belonging to a user
     long countByOwner_Id(UUID ownerId);
+
+    Optional<Project> findByIdAndStatusAndOwner_EnabledTrue(
+            UUID projectId,
+            ProjectStatus status
+    );
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+    SELECT p FROM Project p
+    WHERE p.id = :projectId
+    """)
+    Optional<Project> findForWebhookProcessing(
+            @Param("projectId") UUID projectId
+    );
 }
