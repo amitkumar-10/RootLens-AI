@@ -6,6 +6,7 @@ import com.rootlens.backend.incident.enums.IncidentSeverity;
 import com.rootlens.backend.incident.enums.IncidentStatus;
 import com.rootlens.backend.incident.enums.InvestigationStatus;
 
+import com.rootlens.backend.project.enums.ProjectStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -151,5 +152,24 @@ public interface IncidentRepository
         """, nativeQuery = true)
     int markTimedOutInvestigations(
             @Param("cutoff") Instant cutoff
+    );
+
+    // Validate investigation ownership and active claim
+    @Query("""
+        SELECT i.project.id
+        FROM Incident i
+        WHERE i.id = :incidentId
+        AND i.project.id = :projectId
+        AND i.investigationClaimId = :claimId
+        AND i.investigationStatus = :status
+        AND i.project.status = :projectStatus
+        AND i.project.owner.enabled = true
+        """)
+    Optional<UUID> findAuthorizedInvestigationProject(
+            @Param("incidentId") UUID incidentId,
+            @Param("projectId") UUID projectId,
+            @Param("claimId") UUID claimId,
+            @Param("status") InvestigationStatus status,
+            @Param("projectStatus") ProjectStatus projectStatus
     );
 }
