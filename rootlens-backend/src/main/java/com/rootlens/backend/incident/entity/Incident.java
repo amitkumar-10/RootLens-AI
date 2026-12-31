@@ -172,6 +172,11 @@ public class Incident {
     @Version
     private Long version;
 
+    // Store generated AI investigation report
+    @Getter(AccessLevel.NONE)
+    @Column(name = "investigation_report", columnDefinition = "TEXT")
+    private String investigationReport;
+
     // Constructor
     public Incident(
             Project project,
@@ -293,4 +298,30 @@ public class Incident {
         this.investigationError = null;
         this.investigationClaimId = null;
     }
+
+    // Store investigation report
+    public void saveInvestigationReport(String report) {
+
+        if (report == null || report.isBlank()) {
+
+            throw new IllegalArgumentException(
+                    "Investigation report cannot be empty"
+            );
+        }
+
+        this.investigationReport = report;
+    }
+
+    // Read investigation report internally
+    public String readInvestigationReport() {
+
+        return investigationReport;
+    }
+
+    public boolean hasInvestigationReport() {
+
+        return investigationReport != null
+                && !investigationReport.isBlank();
+    }
+
 }
