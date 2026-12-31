@@ -12,6 +12,11 @@ final class EvidenceReport {
 
     static AiInvestigationReport build(String topic, List<InvestigationEvidenceCollector.Result> results,
                                        String first, List<String> notes) {
+        return build(topic, results, first, notes, List.of());
+    }
+
+    static AiInvestigationReport build(String topic, List<InvestigationEvidenceCollector.Result> results,
+                                       String first, List<String> notes, List<String> citations) {
         List<InvestigationEvidence> evidence = new ArrayList<>();
         List<String> missing = new ArrayList<>();
         for (var result : results) {
@@ -38,14 +43,24 @@ final class EvidenceReport {
                         : "Compare " + evidence.get(0).toolName() + " with a healthy baseline for the same service.",
                 ActionPriority.MEDIUM, "Determine whether the reported symptom is reproducible.",
                 "Read-only review. No change is authorized.");
+        var review = new ArrayList<RecommendedAction>();
+        review.add(action);
+        if (!empty) {
+            for (String citation : citations) {
+                review.add(new RecommendedAction("Review related knowledge",
+                        "Compare " + evidence.get(0).toolName() + " with " + citation + ".",
+                        ActionPriority.MEDIUM, "Identify a diagnostic check for this incident.",
+                        "Context only. Verify against live observations before acting."));
+            }
+        }
         return new AiInvestigationReport(summary,
                 poolPattern ? "Connection pool saturation may have contributed. The underlying cause is undetermined."
                         : "Undetermined",
                 poolPattern ? ConfidenceLevel.MEDIUM : ConfidenceLevel.LOW,
                 poolPattern ? "A full pool with pending requests and a pool warning were observed in the alert window." :
-                empty ? "The alert has no corroborating tool data."
-                        : "Observations are available, but no underlying cause has been established.",
+                        empty ? "The alert has no corroborating tool data."
+                                : "Observations are available, but no underlying cause has been established.",
                 List.of(), "User impact is unverified.", List.copyOf(evidence),
-                List.of(action), List.of(), List.of(), List.copyOf(missing));
+                List.copyOf(review), List.of(), List.of(), List.copyOf(missing));
     }
 }
