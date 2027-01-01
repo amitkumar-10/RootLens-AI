@@ -1,67 +1,126 @@
 package com.rootlens.backend.investigation.scheduler;
 
-import com.rootlens.backend.investigation.engine.InvestigationEngine;
-import com.rootlens.backend.investigation.queue.InvestigationQueueService;
+import com.rootlens.backend.investigation.config.InvestigationAutomationProperties;
+import com.rootlens.backend.investigation.worker.InvestigationWorker;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-import org.springframework.boot.autoconfigure.condition
-        .ConditionalOnProperty;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Component;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
 @ConditionalOnProperty(
-        name = "app.investigation.queue.enabled",
+        prefix = "app.investigation.automation",
+        name = "enabled",
         havingValue = "true"
 )
 public class InvestigationScheduler {
 
-    private final InvestigationQueueService queueService;
+    private final InvestigationWorker investigationWorker;
 
-    private final InvestigationEngine investigationEngine;
+    private final ThreadPoolTaskExecutor investigationExecutor;
 
-    // Automatically process pending incidents
-    @Scheduled(
-            fixedDelayString =
-                    "${app.investigation.queue.poll-interval:5000}"
-    )
-    public void processPendingInvestigations() {
+    private final InvestigationAutomationProperties properties;
 
-        queueService.claimNextIncident()
-                .ifPresent(job -> {
+    public InvestigationScheduler(
 
-                    try {
+            InvestigationWorker investigationWorker,
 
-                        log.info(
-                                "Starting AI investigation: {}",
-                                job.incidentId()
-                        );
+            @Qualifier("investigationExecutor")
+            ThreadPoolTaskExecutor investigationExecutor,
 
-                        investigationEngine.investigate(job);
+            InvestigationAutomationProperties properties) {
 
-                        queueService.markCompleted(job);
+        this.investigationWorker = investigationWorker;
 
-                    } catch (Exception ex) {
+        this.investigationExecutor = investigationExecutor;
 
-                        log.error(
-                                "Investigation failed for incident: {}, type: {}",
-                                job.incidentId(),
-                                ex.getClass().getSimpleName()
-                        );
-
-                        queueService.markFailed(job);
-                    }
-                });
+        this.properties = properties;
     }
 
-    // Check for abandoned investigations every minute
-    @Scheduled(fixedDelay = 60000)
-    public void recoverTimedOutInvestigations() {
+    // Check pending incidents periodically
+    @Scheduled(
+            fixedDelayString =
+                    "${app.investigation.automation.poll-interval-ms:10000}",
 
-        queueService.recoverTimedOutInvestigations();
+            initialDelayString =
+                    "${app.investigation.automation.initial-delay-ms:30000}"
+    )
+    public void scheduleInvestigations() {
+
+        try {
+
+            int activeWorkers =
+                    investigationExecutor.getActiveCount();
+
+            int availableWorkers =
+                    properties.getMaxConcurrent() - activeWorkers;
+
+            // All workers are currently busy
+            if (availableWorkers <= 0) {
+
+                log.debug(
+                        "All investigation workers are busy"
+                );
+
+                return;
+            }
+
+            log.debug(
+                    "Checking investigation queue. "
+                            + "Active workers: {}, Available workers: {}",
+                    activeWorkers,
+                    availableWorkers
+            );
+
+            // Submit tasks to available worker threads
+            for (int i = 0; i < availableWorkers; i++) {
+
+                try {
+
+                    investigationExecutor.execute(
+                            this::executeWorker
+                    );
+
+                } catch (TaskRejectedException ex) {
+
+                    log.debug(
+                            "Investigation executor is at capacity"
+                    );
+
+                    break;
+                }
+            }
+
+        } catch (RuntimeException ex) {
+
+            log.error(
+                    "Investigation scheduler failed: {}",
+                    ex.getClass().getSimpleName()
+            );
+        }
+    }
+
+    // Execute worker independently
+    private void executeWorker() {
+
+        try {
+
+            investigationWorker.processNextIncident();
+
+        } catch (RuntimeException ex) {
+
+            log.error(
+                    "Background worker failed. "
+                            + "Thread: {}, Error: {}",
+                    Thread.currentThread().getName(),
+                    ex.getClass().getSimpleName()
+            );
+        }
     }
 }

@@ -177,6 +177,14 @@ public class Incident {
     @Column(name = "investigation_report", columnDefinition = "TEXT")
     private String investigationReport;
 
+    // Number of automatic retries scheduled
+    @Column(name = "investigation_retry_count", nullable = false)
+    private int investigationRetryCount = 0;
+
+    // Next eligible retry timestamp
+    @Column(name = "next_retry_at")
+    private Instant nextRetryAt;
+
     // Constructor
     public Incident(
             Project project,
@@ -257,6 +265,7 @@ public class Incident {
         this.investigationCompletedAt = null;
         this.investigationError = null;
         this.investigationClaimId = UUID.randomUUID();
+        this.nextRetryAt = null;
     }
 
     // Complete AI investigation
@@ -268,6 +277,7 @@ public class Incident {
         this.investigationCompletedAt = Instant.now();
         this.investigationError = null;
         this.investigationClaimId = null;
+        this.nextRetryAt = null;
     }
 
     // Mark investigation as failed
@@ -279,24 +289,36 @@ public class Incident {
         this.investigationCompletedAt = Instant.now();
         this.investigationError = error;
         this.investigationClaimId = null;
+        this.nextRetryAt = null;
     }
 
     // Skip AI investigation
+    // Skip investigation and invalidate worker ownership
     public void skipInvestigation() {
 
         this.investigationStatus =
                 InvestigationStatus.SKIPPED;
 
         this.investigationCompletedAt = Instant.now();
+
         this.investigationClaimId = null;
+
+        this.nextRetryAt = null;
+
+        this.investigationError = null;
     }
 
     public void retryInvestigation() {
-        this.investigationStatus = InvestigationStatus.PENDING;
+
+        this.investigationStatus =
+                InvestigationStatus.PENDING;
+
         this.investigationStartedAt = null;
         this.investigationCompletedAt = null;
         this.investigationError = null;
         this.investigationClaimId = null;
+        this.investigationRetryCount = 0;
+        this.nextRetryAt = null;
     }
 
     // Store investigation report
@@ -322,6 +344,41 @@ public class Incident {
 
         return investigationReport != null
                 && !investigationReport.isBlank();
+    }
+
+    // Schedule an automatic retry
+    public void scheduleRetry(
+            String error,
+            long delaySeconds) {
+
+        if (investigationStatus
+                != InvestigationStatus.IN_PROGRESS) {
+
+            throw new IllegalStateException(
+                    "Only active investigations can schedule retries"
+            );
+        }
+
+        if (delaySeconds <= 0) {
+
+            throw new IllegalArgumentException(
+                    "Retry delay must be positive"
+            );
+        }
+
+        this.investigationStatus =
+                InvestigationStatus.FAILED;
+
+        this.investigationError = error;
+
+        this.investigationCompletedAt = Instant.now();
+
+        this.investigationClaimId = null;
+
+        this.investigationRetryCount++;
+
+        this.nextRetryAt =
+                Instant.now().plusSeconds(delaySeconds);
     }
 
 }

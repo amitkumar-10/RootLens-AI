@@ -21,8 +21,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
-import tools.jackson.databind.json.JsonMapper;
-
 import java.time.Duration;
 import java.util.Objects;
 import java.util.UUID;
@@ -42,16 +40,18 @@ public class ManualInvestigationService {
 
     private final TransactionTemplate transactionTemplate;
 
-    private final JsonMapper jsonMapper;
-
+    // ==========================================
     // 1. Execute manual investigation
+    // ==========================================
+
     public InvestigationExecutionResponse investigate(
 
             UUID projectId,
+
             UUID incidentId,
+
             UUID userId) {
 
-        // Claim incident in a short transaction
         InvestigationJob job = claimIncident(
                 projectId,
                 incidentId,
@@ -65,41 +65,48 @@ public class ManualInvestigationService {
                     incidentId
             );
 
-            // Execute Gemini outside database transaction
+            // Execute AI agent outside database transaction
             AiInvestigationReport report =
                     agentService.investigate(job);
 
-            // Convert structured report into JSON
-            String reportJson =
-                    jsonMapper.writeValueAsString(report);
+            if (report == null) {
 
-            // Save generated report
-            return completeInvestigation(
+                throw new IllegalStateException(
+                        "Investigation returned an empty report"
+                );
+            }
+
+            // Shared report storage and claim validation
+            boolean completed = queueService.markCompleted(
                     job,
-                    report,
-                    reportJson
+                    report
+            );
+
+            if (!completed) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Investigation claim expired or timed out"
+                );
+            }
+
+            // Retrieve persisted investigation details
+            return buildResponse(
+                    projectId,
+                    incidentId,
+                    report
             );
 
         } catch (RuntimeException ex) {
 
             log.error(
-                    "Investigation failed for incident: {}, error: {}",
+                    "Manual investigation failed. "
+                            + "Incident: {}, Error: {}",
                     incidentId,
                     ex.getClass().getSimpleName()
             );
 
-            // Mark the current investigation as failed
-            try {
-
-                queueService.markFailed(job);
-
-            } catch (RuntimeException failure) {
-
-                log.error(
-                        "Unable to update failed investigation: {}",
-                        incidentId
-                );
-            }
+            handleFailure(job);
 
             if (ex instanceof ResponseStatusException statusException) {
 
@@ -113,58 +120,37 @@ public class ManualInvestigationService {
         }
     }
 
-    // 2. Claim a specific incident
+    // ==========================================
+    // 2. Claim incident with database locking
+    // ==========================================
+
     private InvestigationJob claimIncident(
 
             UUID projectId,
+
             UUID incidentId,
+
             UUID userId) {
 
         return Objects.requireNonNull(
+
                 transactionTemplate.execute(transaction -> {
 
-                    // Check project ownership and active status
+                    // Verify ownership and project status
                     projectAccessService.getActiveProject(
                             projectId,
                             userId
                     );
 
+                    // Acquire database row lock
                     Incident incident = getLockedIncident(
                             projectId,
                             incidentId
                     );
 
-                    // Prevent investigation of closed incidents
-                    if (incident.getStatus() != IncidentStatus.OPEN &&
-                            incident.getStatus()
-                                    != IncidentStatus.ACKNOWLEDGED) {
+                    validateIncident(incident);
 
-                        throw new ResponseStatusException(
-                                HttpStatus.CONFLICT,
-                                "Only open or acknowledged incidents can be investigated"
-                        );
-                    }
-
-                    // Prevent investigation of recovered incidents
-                    if (incident.getRecoveredAt() != null) {
-
-                        throw new ResponseStatusException(
-                                HttpStatus.CONFLICT,
-                                "Incident has already recovered"
-                        );
-                    }
-
-                    // Prevent duplicate investigations
-                    if (incident.getInvestigationStatus()
-                            != InvestigationStatus.PENDING) {
-
-                        throw new ResponseStatusException(
-                                HttpStatus.CONFLICT,
-                                "Incident is not pending investigation"
-                        );
-                    }
-
-                    // Generate investigation claim
+                    // Generate unique investigation claim
                     incident.startInvestigation();
 
                     incidentRepository.saveAndFlush(incident);
@@ -178,84 +164,186 @@ public class ManualInvestigationService {
         );
     }
 
-    // 3. Save report and complete investigation
-    private InvestigationExecutionResponse completeInvestigation(
+    // ==========================================
+    // 3. Validate incident eligibility
+    // ==========================================
 
-            InvestigationJob job,
-            AiInvestigationReport report,
-            String reportJson) {
+    private void validateIncident(Incident incident) {
 
-        return Objects.requireNonNull(
-                transactionTemplate.execute(transaction -> {
+        // Only open or acknowledged incidents
+        if (incident.getStatus() != IncidentStatus.OPEN
 
-                    Incident incident = getLockedIncident(
-                            job.projectId(),
-                            job.incidentId()
-                    );
+                && incident.getStatus()
+                != IncidentStatus.ACKNOWLEDGED) {
 
-                    // Verify the current worker still owns the claim
-                    if (incident.getInvestigationStatus()
-                            != InvestigationStatus.IN_PROGRESS ||
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Only open or acknowledged incidents can be investigated"
+            );
+        }
 
-                            !job.claimId().equals(
-                                    incident.getInvestigationClaimId()
-                            )) {
+        // Prevent investigation after recovery
+        if (incident.getRecoveredAt() != null) {
 
-                        throw new ResponseStatusException(
-                                HttpStatus.CONFLICT,
-                                "Investigation claim is no longer active"
-                        );
-                    }
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Incident has already recovered"
+            );
+        }
 
-                    // Persist report and complete investigation
-                    incident.saveInvestigationReport(reportJson);
+        // Prevent concurrent investigation
+        if (incident.getInvestigationStatus()
+                == InvestigationStatus.IN_PROGRESS) {
 
-                    incident.completeInvestigation();
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Investigation is already running"
+            );
+        }
 
-                    incidentRepository.saveAndFlush(incident);
+        // Prevent duplicate completed investigations
+        if (incident.getInvestigationStatus()
+                == InvestigationStatus.COMPLETED) {
 
-                    long executionTimeMs = Duration.between(
-                            incident.getInvestigationStartedAt(),
-                            incident.getInvestigationCompletedAt()
-                    ).toMillis();
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Investigation has already completed"
+            );
+        }
 
-                    log.info(
-                            "Investigation completed for incident: {}, duration: {} ms",
-                            incident.getId(),
-                            executionTimeMs
-                    );
+        // Prevent bypassing scheduled retry
+        if (incident.getNextRetryAt() != null) {
 
-                    return new InvestigationExecutionResponse(
-                            incident.getId(),
-                            job.projectId(),
-                            incident.getInvestigationStatus(),
-                            incident.getInvestigationStartedAt(),
-                            incident.getInvestigationCompletedAt(),
-                            executionTimeMs,
-                            report
-                    );
-                })
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Automatic retry is already scheduled"
+            );
+        }
+
+        // Only pending investigations can be claimed
+        if (incident.getInvestigationStatus()
+                != InvestigationStatus.PENDING) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Incident is not pending investigation"
+            );
+        }
+    }
+
+    // ==========================================
+    // 4. Build investigation response
+    // ==========================================
+
+    private InvestigationExecutionResponse buildResponse(
+
+            UUID projectId,
+
+            UUID incidentId,
+
+            AiInvestigationReport report) {
+
+        Incident incident = incidentRepository
+                .findByIdAndProject_Id(
+                        incidentId,
+                        projectId
+                )
+                .orElseThrow(this::incidentNotFound);
+
+        if (incident.getInvestigationStatus()
+                != InvestigationStatus.COMPLETED
+
+                || !incident.hasInvestigationReport()) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Investigation report is unavailable"
+            );
+        }
+
+        long executionTimeMs = Duration.between(
+
+                incident.getInvestigationStartedAt(),
+
+                incident.getInvestigationCompletedAt()
+
+        ).toMillis();
+
+        log.info(
+                "Manual investigation completed. "
+                        + "Incident: {}, Duration: {} ms",
+                incidentId,
+                executionTimeMs
+        );
+
+        return new InvestigationExecutionResponse(
+
+                incident.getId(),
+
+                projectId,
+
+                incident.getInvestigationStatus(),
+
+                incident.getInvestigationStartedAt(),
+
+                incident.getInvestigationCompletedAt(),
+
+                executionTimeMs,
+
+                report
         );
     }
 
-    // 4. Retrieve incident with database lock
+    // ==========================================
+    // 5. Handle investigation failure
+    // ==========================================
+
+    private void handleFailure(InvestigationJob job) {
+
+        try {
+
+            queueService.markFailed(job);
+
+        } catch (RuntimeException ex) {
+
+            log.error(
+                    "Unable to record manual investigation failure: {}",
+                    job.incidentId()
+            );
+        }
+    }
+
+    // ==========================================
+    // 6. Retrieve incident with pessimistic lock
+    // ==========================================
+
     private Incident getLockedIncident(
 
             UUID projectId,
+
             UUID incidentId) {
 
         return incidentRepository
                 .findByIdForUpdate(incidentId)
+
                 .filter(incident ->
                         incident.getProject()
                                 .getId()
                                 .equals(projectId)
                 )
-                .orElseThrow(() ->
-                        new ResponseStatusException(
-                                HttpStatus.NOT_FOUND,
-                                "Incident not found"
-                        )
-                );
+
+                .orElseThrow(this::incidentNotFound);
+    }
+
+    // ==========================================
+    // 7. Incident not found exception
+    // ==========================================
+
+    private ResponseStatusException incidentNotFound() {
+
+        return new ResponseStatusException(
+                HttpStatus.NOT_FOUND,
+                "Incident not found"
+        );
     }
 }

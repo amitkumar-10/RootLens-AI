@@ -109,18 +109,44 @@ public interface IncidentRepository
     );
 
     // Claim the oldest pending incident
+    // Claim pending incidents and eligible automatic retries
     @Query(value = """
         SELECT i.*
         FROM incidents i
-        JOIN projects p ON p.id = i.project_id
-        JOIN users u ON u.id = p.owner_id
-        WHERE i.investigation_status = 'PENDING'
+
+        JOIN projects p
+            ON p.id = i.project_id
+
+        JOIN users u
+            ON u.id = p.owner_id
+
+        WHERE (
+            i.investigation_status = 'PENDING'
+
+            OR (
+
+                i.investigation_status = 'FAILED'
+
+                AND i.next_retry_at IS NOT NULL
+
+                AND i.next_retry_at <= CURRENT_TIMESTAMP
+            )
+        )
+
         AND i.status IN ('OPEN', 'ACKNOWLEDGED')
+
         AND i.recovered_at IS NULL
+
         AND p.status = 'ACTIVE'
+
         AND u.enabled = true
-        ORDER BY i.created_at ASC, i.id ASC
+
+        ORDER BY
+            COALESCE(i.next_retry_at, i.created_at) ASC,
+            i.id ASC
+
         LIMIT 1
+
         FOR UPDATE OF i SKIP LOCKED
         """, nativeQuery = true)
     Optional<Incident> findNextPendingIncident();
@@ -137,20 +163,26 @@ public interface IncidentRepository
     );
 
 
-    // Mark abandoned investigations as failed
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    // Find abandoned investigations with database locking
     @Query(value = """
-        UPDATE incidents
-        SET investigation_status = 'FAILED',
-            investigation_error = 'Investigation timed out',
-            investigation_completed_at = CURRENT_TIMESTAMP,
-            investigation_claim_id = NULL,
-            updated_at = CURRENT_TIMESTAMP,
-            version = version + 1
-        WHERE investigation_status = 'IN_PROGRESS'
-        AND investigation_started_at < :cutoff
+        SELECT i.*
+        FROM incidents i
+
+        WHERE i.investigation_status = 'IN_PROGRESS'
+
+        AND (
+            i.investigation_started_at < :cutoff
+            OR i.investigation_started_at IS NULL
+        )
+
+        ORDER BY i.investigation_started_at ASC NULLS FIRST
+
+        LIMIT 50
+
+        FOR UPDATE OF i SKIP LOCKED
         """, nativeQuery = true)
-    int markTimedOutInvestigations(
+    List<Incident> findTimedOutInvestigations(
+
             @Param("cutoff") Instant cutoff
     );
 
@@ -172,4 +204,6 @@ public interface IncidentRepository
             @Param("status") InvestigationStatus status,
             @Param("projectStatus") ProjectStatus projectStatus
     );
+
+
 }
