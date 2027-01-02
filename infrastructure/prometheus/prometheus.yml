@@ -16,12 +16,19 @@ scrape_configs:
       - targets:
           - localhost:9090
 
-  # Application monitoring targets
-  - job_name: applications
+  # RootLens backend monitoring
+  - job_name: rootlens-backend
 
     metrics_path: /actuator/prometheus
 
-    file_sd_configs:
-      - files:
-          - /etc/prometheus/targets/*.json
-        refresh_interval: 30s
+    basic_auth:
+      username: prometheus
+      password_file: /etc/prometheus/prometheus-password.txt
+
+    static_configs:
+      - targets:
+          - host.docker.internal:8080
+
+        labels:
+          application: rootlens-backend
+          environment: development

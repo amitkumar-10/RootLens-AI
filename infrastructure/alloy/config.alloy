@@ -1,40 +1,44 @@
-// Alloy internal logging
+
+// 1. Alloy internal logging
+
 logging {
   level  = "info"
   format = "logfmt"
 }
 
-// Discover Docker containers
+
+// 2. Discover Docker containers
+
 discovery.docker "containers" {
-  host             = "unix:///var/run/docker.sock"
+
+  host = "unix:///var/run/docker.sock"
+
   refresh_interval = "10s"
 }
 
-// Filter containers and assign log labels
+
+// 3. Filter Docker container logs
+
 discovery.relabel "application_logs" {
 
   targets = discovery.docker.containers.targets
 
-  // Collect logs only from enabled containers
   rule {
     source_labels = ["__meta_docker_container_label_rootlens_monitor"]
     regex         = "true"
     action        = "keep"
   }
 
-  // Extract application name
   rule {
     source_labels = ["__meta_docker_container_label_rootlens_application"]
     target_label  = "application"
   }
 
-  // Extract environment
   rule {
     source_labels = ["__meta_docker_container_label_rootlens_environment"]
     target_label  = "environment"
   }
 
-  // Extract container name
   rule {
     source_labels = ["__meta_docker_container_name"]
     regex         = "/(.*)"
@@ -43,7 +47,9 @@ discovery.relabel "application_logs" {
   }
 }
 
-// Collect Docker container logs
+
+// 4. Collect Docker container logs
+
 loki.source.docker "application_logs" {
 
   host = "unix:///var/run/docker.sock"
@@ -57,7 +63,29 @@ loki.source.docker "application_logs" {
   refresh_interval = "10s"
 }
 
-// Forward collected logs to Loki
+
+// 5. Collect Spring Boot application logs
+
+loki.source.file "rootlens_backend" {
+
+  targets = [
+    {
+      __path__    = "/var/log/rootlens/rootlens-backend.log",
+      application = "rootlens-backend",
+      environment = "development",
+      job         = "rootlens-backend",
+      source      = "spring-boot",
+    },
+  ]
+
+  forward_to = [
+    loki.write.rootlens.receiver,
+  ]
+}
+
+
+// 6. Forward all collected logs to Loki
+
 loki.write "rootlens" {
 
   endpoint {

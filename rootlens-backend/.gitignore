@@ -18,6 +18,10 @@ target/
 *.iws
 *.iml
 *.ipr
+infrastructure/prometheus/prometheus-password.txt
+
+logs/
+*.log
 
 ### NetBeans ###
 /nbproject/private/
@@ -31,3 +35,15 @@ build/
 
 ### VS Code ###
 .vscode/
+# Environment secrets
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Prometheus credentials
+infrastructure/prometheus/prometheus-password.txt
+
+# Application logs
+logs/
+*.log
